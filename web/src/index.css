@@ -1,0 +1,64 @@
+/* 使用系统字体和普通 CSS；电脑与手机浏览器共用一套布局。 */
+:root { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #17212f; background: #f3f5f8; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, textarea { font: inherit; }
+button { cursor: pointer; border: 1px solid #cbd3df; border-radius: 8px; padding: 9px 14px; color: inherit; background: white; }
+button:hover:not(:disabled) { background: #edf3ff; border-color: #4879c8; }
+button:disabled { opacity: .45; cursor: default; }
+input:not([type=checkbox]), textarea { width: 100%; border: 1px solid #cbd3df; border-radius: 8px; padding: 10px; background: white; color: inherit; }
+textarea { resize: vertical; min-height: 80px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #306bc1; outline-offset: 2px; }
+.app { display: flex; height: 100dvh; max-width: 1500px; margin: auto; background: white; }
+aside { width: 230px; flex-shrink: 0; padding: 22px 16px; display: flex; flex-direction: column; gap: 14px; background: #f8fafc; border-right: 1px solid #e0e5ed; }
+h1 { margin: 0 0 12px; font-size: 22px; } h1 small { font-size: 12px; color: #667589; }
+nav { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+nav button { text-align: left; overflow-wrap: anywhere; }
+nav button.selected { border-color: #306bc1; background: #e8f0fc; }
+main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+header { display: flex; align-items: center; gap: 16px; padding: 18px 24px; border-bottom: 1px solid #e0e5ed; }
+header strong { flex: 1; }
+.stop { color: #a33232; }
+.muted { color: #68758a; font-size: 13px; line-height: 1.7; }
+.messages { flex: 1; min-height: 0; overflow: auto; padding: 24px clamp(16px, 5vw, 70px); }
+.card { padding: 16px 18px; margin-bottom: 14px; border: 1px solid #e0e5ed; border-radius: 12px; overflow-wrap: anywhere; }
+.card p { line-height: 1.7; margin: 8px 0; } .card.user { background: #edf3ff; margin-left: 10%; }
+.approval { background: #fffbeb; border-color: #e4cc83; } .tool { background: #f8fafc; font-size: 14px; }
+pre { overflow: auto; white-space: pre-wrap; max-height: 380px; } code { font-size: .9em; } table { border-collapse: collapse; } td, th { border: 1px solid #cbd3df; padding: 6px 10px; }
+.empty { margin: 12vh auto; max-width: 460px; color: #68758a; text-align: center; }
+.empty h2 { color: #17212f; font-size: 24px; }
+.composer { display: flex; align-items: end; gap: 12px; padding: 16px 24px 24px; border-top: 1px solid #e0e5ed; }
+.composer textarea { flex: 1; } .composer button { background: #244f93; color: white; white-space: nowrap; }
+.error { color: #9c2929; background: #fff0f0; padding: 10px 18px; overflow-wrap: anywhere; }
+.hint { background: #eef5ff; padding: 12px 24px; } .hint button { margin-left: 12px; }
+.hands { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.backdrop { position: fixed; inset: 0; background: #101a2a66; display: grid; place-items: center; padding: 20px; z-index: 10; }
+.dialog { width: min(100%, 500px); max-height: 90dvh; overflow: auto; background: white; border-radius: 14px; padding: 24px; }
+.dialog label { display: block; margin: 14px 0; font-size: 14px; } .dialog label input { margin-top: 6px; } .dialog label.hands { display: flex; }
+.actions { display: flex; justify-content: end; gap: 10px; margin-top: 14px; }
+.token-gate { max-width: 480px; margin: 15vh auto; padding: 24px; background: white; border: 1px solid #e0e5ed; border-radius: 12px; }
+.token-gate button { margin-top: 12px; }
+/* 最终截图按消息宽度缩放；原图在新页打开，手机可使用浏览器缩放。 */
+.computer-result { min-width: 0; }
+.screenshot-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.screenshot-preview { display: block; overflow: hidden; border: 1px solid #d5dfeb; border-radius: 8px; background: #edf1f6; }
+.screenshot-preview img { display: block; width: 100%; height: auto; max-height: 60dvh; object-fit: contain; }
+.screenshot-placeholder { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 120px; max-height: 60dvh; padding: 16px; border-radius: 8px; color: #68758a; background: #edf1f6; text-align: center; }
+.screenshot-open { padding: 9px 14px; color: #244f93; text-decoration: none; border: 1px solid #cbd3df; border-radius: 8px; }
+/* 配对界面兼顾手机宽度，企业微信用户及群聊标识较长时允许换行。 */
+.wecom-dialog h2 { margin: 0; }
+.wecom-dialog p { line-height: 1.65; overflow-wrap: anywhere; }
+.wecom-dialog hr { border: 0; border-top: 1px solid #e0e5ed; margin: 24px 0; }
+.wecom-bindings { list-style: none; padding: 0; }
+.wecom-bindings li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #e0e5ed; }
+.wecom-bindings li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wecom-bindings button { flex-shrink: 0; }
+/* 通用日程按卡片排列，长任务和网页地址在手机上换行，不挤压控制按钮。 */
+.schedules-dialog { width: min(100%, 640px); }
+.schedules-dialog h2 { margin: 0; }
+.schedules-dialog p { line-height: 1.65; overflow-wrap: anywhere; }
+.schedule-list { padding: 0; list-style: none; }
+.schedule-list > li { border: 1px solid #e0e5ed; border-radius: 10px; margin-top: 12px; padding: 16px; }
+.schedule-title { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.schedule-title span { color: #68758a; font-size: 13px; }
+@media (max-width: 680px) { .app { flex-direction: column; } aside { width: 100%; padding: 12px; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid #e0e5ed; gap: 8px; } aside h1 { width: 100%; margin: 0; font-size: 18px; } nav { flex-direction: row; order: 4; width: 100%; flex-basis: 100%; } nav button { white-space: nowrap; } aside > .muted { display: none; } main { min-height: 0; } header { padding: 12px; gap: 8px; } .composer { padding: 12px; gap: 8px; } .messages { padding: 16px 12px; } }

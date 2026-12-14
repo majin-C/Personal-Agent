@@ -1,0 +1,105 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nanomuse"
+version = "1.0.7"
+description = "nanoMuse LAN: a browser-controlled Python agent with local tools, approval and stop."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.11"
+authors = [{ name = "nanoMuse Contributors" }]
+keywords = ["agent", "ai", "llm", "personal-assistant", "personal-agent", "muse", "meta-muse", "gui-agent", "mcp", "qwen"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "openai>=1.60",
+  "pydantic>=2.7",
+  "httpx>=0.27",
+  "typer>=0.12",
+  "loguru>=0.7",
+  "cryptography>=42",
+  "tenacity>=8.3",
+  "ddgs>=9.0",
+  "beautifulsoup4>=4.12",
+  "html2text>=2024.2.26",
+  "mcp>=1.2",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "qrcode>=7.4",
+  "python-dateutil>=2.9",
+  "pillow>=10",
+  "pypdf>=4",
+  # 应用名使用成熟模糊匹配库；Windows 原生目录和启动复用 pywin32。
+  "rapidfuzz>=3.0",
+  "pywin32>=306; sys_platform == 'win32'",
+  # Windows has no system time-zone database; zoneinfo (the calendar, quiet hours) needs this one
+  "tzdata>=2024.1; platform_system == 'Windows'",
+]
+
+[project.optional-dependencies]
+# 官方 WebJudge 的 utils 使用 backoff；模型接口、图片处理复用已有依赖。
+evaluation = ["backoff>=2.2.1"]
+wecom = ["wecom-aibot-sdk-python>=0.1.7,<0.2"]
+browser = ["playwright>=1.45"]
+# this computer's screen and hands (docs/architecture.md); xdotool works without them on X11
+hands = [
+    "mss>=9",
+    "pyautogui>=0.9.54",
+    "pyperclip>=1.8",
+    # macOS window mode (nanomuse/computer/mac_window.py): one app's window, events to its process
+    "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10; sys_platform == 'darwin'",
+]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "mypy>=1.10", "types-python-dateutil"]
+all = ["nanomuse[browser,hands,wecom,dev]"]
+
+[project.scripts]
+nanomuse = "nanomuse.cli:app"
+[project.urls]
+Homepage = "https://nanomuse.cn"
+Documentation = "https://nanomuse.cn/docs/"
+Repository = "https://github.com/nano-muse/nanoMuse"
+Issues = "https://github.com/nano-muse/nanoMuse/issues"
+Changelog = "https://github.com/nano-muse/nanoMuse/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nanomuse"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config/config.example.toml" = "nanomuse/config.example.toml"
+
+[tool.hatch.build.targets.sdist]
+include = ["nanomuse", "config/config.example.toml", "README.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501", "B008", "UP042"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["nanomuse"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unreachable = true
+# the mcp 1.x/2.x import fallback needs an ignore on whichever branch is not installed
+warn_unused_ignores = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["live: tests that call a real LLM endpoint (set NANOMUSE_LIVE=1)"]

@@ -1,0 +1,31 @@
+# 本机配置和密钥。
+config/config.toml
+.env
+.env.*
+!.env.example
+# 会话、凭据和工具工作区。
+data/
+workspace/
+*.db
+*.enc
+*.key
+*.log
+# Python 与前端依赖、缓存。
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+build/
+dist/
+web/node_modules/
+web/.vite/
+*.tsbuildinfo
+# 编辑器与本机文件。
+.vscode/
+.idea/
+.DS_Store

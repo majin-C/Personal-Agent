@@ -1,0 +1,395 @@
+"""Composition root: wires settings → stores, vault, Sentinel, tools, LLM, agent."""
+
+from __future__ import annotations
+
+import json
+import sys
+import uuid
+from contextlib import AbstractContextManager, nullcontext
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from nanomuse import prompts
+from nanomuse.agent import MuseAgent
+from nanomuse.agent.holds import Holds
+from nanomuse.calendar import CalendarFeeds
+from nanomuse.computer.apps import AppCatalog
+from nanomuse.computer.link import ComputerLink
+from nanomuse.config import Settings
+from nanomuse.goals import GoalStore
+from nanomuse.llm import BaseLLM, OpenAIChatLLM
+from nanomuse.logger import logger, setup_logging
+from nanomuse.memory import MemoryStore
+from nanomuse.phone import PhoneLink
+from nanomuse.phone.operator import AUTO_LANGUAGE, COMPUTER, PhoneOperator
+from nanomuse.reminders import ReminderStore
+from nanomuse.runtime import device, device_mcp_server
+from nanomuse.sandbox import Sandbox
+from nanomuse.schema import Function, ToolCall, ToolResult
+from nanomuse.search import WebSearchProvider
+from nanomuse.sentinel import AuditLog, Sentinel
+from nanomuse.skills import SkillLibrary
+from nanomuse.tools import (
+    AskUser,
+    Browser,
+    Calendar,
+    Files,
+    Forget,
+    Goals,
+    MCPManager,
+    PythonExecute,
+    Recall,
+    Remember,
+    Reminders,
+    Shell,
+    Skills,
+    Terminate,
+    ToolCollection,
+    Triggers,
+    WebFetch,
+    WebSearch,
+    playwright_available,
+)
+from nanomuse.tools.computer import ComputerAct, ComputerScreen, ComputerTask
+from nanomuse.tools.phone import PhoneAct, PhoneScreen, PhoneTask
+from nanomuse.tracing import current_trace
+from nanomuse.triggers import TriggerStore
+from nanomuse.ui import UI
+from nanomuse.vault import CredentialVault
+
+
+class NanoMuseApp:
+    def __init__(
+        self,
+        settings: Settings,
+        ui: UI,
+        llm: BaseLLM | None = None,
+        session_id: str | None = None,
+        phone: PhoneLink | None = None,
+    ):
+        self.settings = settings
+        self.ui = ui
+        # The phone, when a server is around to hold its socket (the CLI has none).
+        self.phone = phone
+        setup_logging(settings.log_level, settings.data_dir / "logs")
+        settings.ensure_dirs()
+        self.session_id = (
+            session_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        )
+
+        self.vault = CredentialVault(settings.vault_file, settings.vault_key_file)
+        self.memory = MemoryStore(settings.memory_db) if settings.memory.enabled else None
+        self.goals = GoalStore(settings.goals_db)
+        self.reminders = ReminderStore(settings.reminders_db)
+        self.triggers = TriggerStore(settings.triggers_db)
+        self.calendar = CalendarFeeds(
+            settings.connectors.calendar, vault=self.vault, cache_file=settings.calendar_cache
+        )
+        self.skills = SkillLibrary(settings.skills, own_dir=settings.skills_dir)
+        self.audit = AuditLog(settings.audit_file, session_id=self.session_id)
+        self.sentinel = Sentinel(
+            settings.sentinel,
+            audit=self.audit,
+            ui=ui,
+            vault=self.vault,
+            persistent_approvals_file=settings.data_dir / "approvals.json",
+        )
+        self.llm = llm or self.make_llm()
+        # Holds: the person takes the browser, the screen or the phone over for a while and
+        # the tools wait (docs/browser.md). The server routes the cards; the CLI has none.
+        self.holds = Holds(emit=getattr(ui, "on_hold", None))
+        # On the phone, the app's own capabilities (clipboard, calendar, alarms …) are an MCP
+        # server on 127.0.0.1; it joins the configured ones as `device`.
+        self.device = device()
+        mcp_servers = list(settings.mcp.servers)
+        if self.device is not None and self.device.has_host:
+            mcp_servers.append(device_mcp_server(self.device))
+        self.mcp = (
+            MCPManager(
+                mcp_servers,
+                resolve=lambda v: self.vault.resolve(v, strict=False),
+                redact=self.vault.redact,
+            )
+            if mcp_servers
+            else None
+        )
+        # This computer's own screen and hands (docs/every-device.md); the link exists when
+        # there is a display to look at, the tools only while [hands] is on.
+        self.computer: ComputerLink | None = None
+        if self.device is None:
+            self.computer = ComputerLink(
+                settings.hands,
+                shots_dir=settings.agent.workspace / "screenshots",
+                on_event=getattr(ui, "on_hands", None),
+                app_catalog=AppCatalog(settings.hands.app_aliases)
+                if sys.platform == "win32"
+                else None,
+            )
+        self.tools = self._build_tools()
+        self.agent = MuseAgent(
+            settings=settings,
+            llm=self.llm,
+            tools=self.tools,
+            sentinel=self.sentinel,
+            ui=ui,
+            audit=self.audit,
+            memory=self.memory,
+            goals=self.goals,
+            calendar=self.calendar,
+            skills=self.skills,
+            session_file=settings.data_dir / "sessions" / f"{self.session_id}.json",
+        )
+
+    # ------------------------------------------------------------------ llm
+    def make_llm(self) -> OpenAIChatLLM:
+        """The model client. ``llm.api_key`` may be a ``{{vault:NAME}}`` reference (that is
+        how a key entered in the app is stored); it is resolved here, for the HTTP client
+        only — the model itself never sees it."""
+        llm_settings = self.settings.llm
+        if self.vault.has_placeholders(llm_settings.api_key):
+            key = self.vault.resolve(llm_settings.api_key, strict=False)
+            if self.vault.has_placeholders(key):
+                logger.warning("llm.api_key refers to a vault secret that is not set: {}", key)
+                key = ""
+            llm_settings = llm_settings.model_copy(update={"api_key": key})
+        return OpenAIChatLLM(llm_settings)
+
+    def make_gui_llm(self) -> BaseLLM:
+        """屏幕操作调用同一个模型；非流式响应供操作器一次性解析动作。"""
+        llm = self.make_llm()
+        llm.settings = llm.settings.model_copy(update={"stream": False})
+        return llm
+
+    async def close_gui_llms(self) -> None:
+        """接入参数变更或退出时关闭操作器缓存，下次任务按最新模型、地址和密钥创建。"""
+        for name in ("phone_operator", "computer_operator"):
+            operator = getattr(self, name, None)
+            if operator is not None:
+                await operator.close_llm()
+
+    # ------------------------------------------------------------------ tools
+    async def _ask_memory_confirmation(self, question: str) -> ToolResult:
+        """复用原生ask_user、Sentinel、UI追问和停止链路，不创建第二种审批界面。"""
+        tool = self.tools.get("ask_user")
+        if tool is None:
+            return ToolResult.fail("ask_user不可用，不能确认长期记忆写入。")
+        call = ToolCall(
+            function=Function(name="ask_user", arguments=json.dumps({"question": question}))
+        )
+        self.ui.on_tool_call(call, tool.assess(call.arguments).summary)
+        trace = current_trace()
+        context: AbstractContextManager[dict[str, Any]] = (
+            trace.span("tool", "ask_user", call.arguments, call_id=call.id)
+            if trace
+            else nullcontext({})
+        )
+        with context as span:
+            result = await self.sentinel.guard(call, tool)
+            span["output"] = {"output": result.output, **result.metadata}
+            span["attributes"] = {
+                "status": "completed" if result.ok else "failed",
+                "error": result.error,
+            }
+        self.ui.on_tool_result(call, result)
+        return result
+
+    def _build_tools(self) -> ToolCollection:
+        s = self.settings
+        ws: Path = s.agent.workspace
+        self.sandbox = Sandbox(
+            s.sandbox,
+            workspace=ws,
+            extra_roots=list(s.agent.extra_roots),
+            data_dir=s.data_dir,
+            # a skill's scripts and references are readable from inside the box
+            ro_roots=[self.skills.own_dir, self.skills.builtin_dir] if s.skills.enabled else [],
+            # and so are the tools the user shares with it (a CLI under ~/.nvm; its login)
+            shared=list(s.sandbox.share),
+            shared_ro=list(s.sandbox.share_read_only),
+        )
+        tools = ToolCollection(
+            Terminate(),
+            AskUser(ui=self.ui),
+            Files(workspace=ws, extra_roots=list(s.agent.extra_roots)),
+            Shell(workspace=ws, sandbox=self.sandbox),
+            PythonExecute(workspace=ws, sandbox=self.sandbox),
+            WebSearch(provider=WebSearchProvider(s.connectors.search, vault=self.vault)),
+            WebFetch(),
+            Goals(store=self.goals),
+            Reminders(store=self.reminders),
+            Triggers(store=self.triggers, available=self.trigger_kinds),
+        )
+        if self.memory is not None:
+            tools.add(
+                Remember(store=self.memory, ask_confirmation=self._ask_memory_confirmation),
+                Recall(store=self.memory),
+                Forget(store=self.memory),
+            )
+        if s.connectors.calendar.enabled:
+            tools.add(Calendar(feeds=self.calendar, workspace=ws))
+        if s.skills.enabled:
+            tools.add(Skills(library=self.skills))
+        if s.gui.enabled and self.phone is not None:
+            tools.add(*self.phone_tools())
+        if s.hands.enabled and self.computer is not None:
+            tools.add(*self.computer_tools())
+        if s.browser.enabled:
+            tools.add(self.browser_tool())
+        return tools
+
+    def browser_tool(self) -> Browser:
+        """The browser: Playwright here, or the phone's WebView through the phone link."""
+        s = self.settings
+        tool = Browser(
+            headless=s.browser.headless,
+            timeout_ms=s.browser.timeout_ms,
+            workspace=s.agent.workspace,
+            backend_mode=s.browser.backend,
+            default_profile=s.browser.profile,
+            link=self.phone,
+            holds=self.holds,
+        )
+        if not playwright_available() and s.browser.backend != "device" and self.device is None:
+            logger.warning(
+                "browser.enabled=true but playwright is missing: pip install 'nanomuse[browser]' "
+                "(the browser tool will use the phone's WebView when the app is connected)"
+            )
+        return tool
+
+    def phone_tools(self) -> list[PhoneScreen | PhoneAct | PhoneTask]:
+        """The three phone tools, sharing one link and one operator."""
+        assert self.phone is not None
+        gui = self.settings.gui
+        act = PhoneAct(link=self.phone, gui=gui, holds=self.holds)
+
+        def language() -> str:
+            lang = self.settings.agent.language
+            return AUTO_LANGUAGE if lang in ("", "auto") else lang
+
+        operator = PhoneOperator(
+            self.phone,
+            gui,
+            self.sentinel,
+            act,
+            self.ui,
+            make_llm=self.make_gui_llm,
+            language=language,
+            traces_dir=self.settings.data_dir / "phone-traces",
+            holds=self.holds,
+        )
+        self.phone_operator = operator
+        return [
+            PhoneScreen(link=self.phone, holds=self.holds),
+            act,
+            PhoneTask(link=self.phone, operator=operator, holds=self.holds),
+        ]
+
+    def computer_tools(self) -> list[ComputerScreen | ComputerAct | ComputerTask]:
+        """The three tools for this computer's screen, sharing one link and one operator
+        (the phone's operator loop, speaking the `computer_use` dialect)."""
+        assert self.computer is not None
+        gui = self.settings.gui
+
+        async def app_gate(app_id: str, label: str) -> bool:
+            # "Let <Muse> use <App>?" — the agent's name as the person set it
+            muse = str(self.settings.agent.name or "nanoMuse")
+            return await self.sentinel.allow_app(app_id, label, muse)
+
+        act = ComputerAct(link=self.computer, gui=gui, holds=self.holds, app_gate=app_gate)
+
+        def language() -> str:
+            lang = self.settings.agent.language
+            return AUTO_LANGUAGE if lang in ("", "auto") else lang
+
+        operator = PhoneOperator(
+            self.computer,  # type: ignore[arg-type]  # the same face as the phone link
+            gui,
+            self.sentinel,
+            act,
+            self.ui,
+            make_llm=self.make_gui_llm,
+            language=language,
+            traces_dir=self.settings.data_dir / "computer-traces",
+            dialect=COMPUTER,
+            holds=self.holds,
+        )
+        self.computer_operator = operator
+        return [
+            ComputerScreen(link=self.computer, holds=self.holds),
+            act,
+            ComputerTask(link=self.computer, operator=operator, holds=self.holds),
+        ]
+
+    def set_hands_enabled(self, enabled: bool) -> None:
+        """Turn this computer's screen tools on or off while running (the switch in the app)."""
+        self.settings.hands.enabled = bool(enabled)
+        if self.computer is None:
+            return
+        present = "computer_act" in self.tools
+        if enabled and not present:
+            self.tools.add(*self.computer_tools())
+        elif not enabled and present:
+            for name in ("computer_screen", "computer_act", "computer_task"):
+                self.tools.remove(name)
+
+    def set_gui_enabled(self, enabled: bool) -> None:
+        """Turn the phone tools on or off while running (the switch in the app)."""
+        self.settings.gui.enabled = bool(enabled)
+        if self.phone is None:
+            return
+        present = "phone_act" in self.tools
+        if enabled and not present:
+            self.tools.add(*self.phone_tools())
+        elif not enabled and present:
+            for name in ("phone_screen", "phone_act", "phone_task"):
+                self.tools.remove(name)
+
+    def trigger_kinds(self) -> dict[str, bool]:
+        """仅报告保留能力的配置情况；局域网服务没有邮件或跨设备监听器。"""
+        s = self.settings
+        return {
+            "event": bool(s.connectors.calendar.enabled and s.connectors.calendar.feeds),
+            "hook": True,
+        }
+
+    async def start(self) -> NanoMuseApp:
+        """Connect optional MCP servers. Call once before using the agent."""
+        if self.mcp is not None:
+            for tool in await self.mcp.connect():
+                self.tools.add(tool)
+        return self
+
+    async def close(self) -> None:
+        await self.tools.cleanup()
+        if self.mcp is not None:
+            await self.mcp.close()
+        await self.llm.close()
+        await self.close_gui_llms()
+        if self.memory is not None:
+            self.memory.close()
+        self.goals.close()
+        self.reminders.close()
+        self.triggers.close()
+
+    async def __aenter__(self) -> NanoMuseApp:
+        return await self.start()
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+    # ------------------------------------------------------------------ high-level ops
+    async def run(self, task: str) -> str:
+        return await self.agent.run(task)
+
+    async def advance_goal(self, goal_id: str) -> str:
+        goal = self.goals.get(goal_id)
+        if goal is None:
+            raise ValueError(f"no goal {goal_id}")
+        if goal.status != "active":
+            raise ValueError(f"goal {goal_id} is {goal.status}")
+        self.agent.reset()
+        return await self.agent.run(prompts.ADVANCE_GOAL_PROMPT.format(goal=goal.render()))
+
+
+__all__ = ["NanoMuseApp"]
